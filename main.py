@@ -2,15 +2,32 @@ import os
 import asyncio
 import json
 import httpx
+import logging
+import time
 from fastapi import FastAPI
 from pydantic import BaseModel
 from fastapi.responses import StreamingResponse
+from fastapi import Request
+from fastapi.responses import JSONResponse
+from pydantic import field_validator
 
 app = FastAPI(title="Factory Document AI Assistant")
 
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(message)s",
+)
+logger = logging.getLogger(__name__)
 
 class AskRequest(BaseModel):
     question: str
+
+    @field_validator("question")
+    @classmethod
+    def question_must_not_be_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("question must not be blank")
+        return value.strip()
 
 
 @app.get("/")
@@ -107,3 +124,24 @@ async def ask_stream(request: AskRequest):
     return StreamingResponse(
         llm_stream(request.question, api_key), media_type="text/plain"
     )
+
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    start = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:
+        logger.exception("Unhandled error: %s %s", request.method, request.url.path)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Internal server error. Please try again later."},
+        )
+    elapsed_ms = (time.perf_counter() - start) * 1000
+    logger.info(
+        "%s %s -> %s (%.0f ms)",
+        request.method,
+        request.url.path,
+        response.status_code,
+        elapsed_ms,
+    )
+    return response
